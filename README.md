@@ -1,111 +1,102 @@
-# ncc-tools
+# ncc-tools · 南大编译原理实验 IR 解释器
 
-**用同一个输入，分别运行编译器生成的三地址码和 MIPS 汇编。**
+给南京大学编译原理实验中「中间代码生成」阶段使用的命令行工具。把你的编译器从 C-- 源程序翻译得到的三地址码（`.ir`）交给 `irsim`，就能直接运行，检查程序输出、返回值和执行指令数。
 
-[IR 模拟器](cxx-irsim/) · [MIPS 模拟器](mips-sim/) · [Python 图形界面](py-irsim/)
+**[C++ 解释器](cxx-irsim/) · [教学 IR 样例](cxx-irsim/test/) · [指令速查](#指令速查) · [排错](#输出不符合预期时)**
 
-## 一次递归，两种表示
+## 先跑通一个样例
 
-输入 `5`，两个模拟器都会算出 `5! = 120`。对照 [fact.ir](cxx-irsim/test/fact.ir) 和 [fact.S](mips-sim/test/fact.S)，可以看到一次递归调用如何从几行中间表示（IR）变成寄存器和栈操作。
-
-<table>
-<tr><th>三地址码 · fact.ir</th><th>MIPS 汇编 · fact.S</th></tr>
-<tr><td valign="top">
-
-```text
-t1 := v1 - #1
-ARG t1
-t2 := CALL fact
-t3 := v1 * t2
-RETURN t3
-```
-
-</td><td valign="top">
-
-```asm
-addi $sp, $sp, -8
-sw $a0, ($sp)
-sw $ra, 4($sp)
-sub $a0, $a0, 1
-jal fact
-lw $a0, ($sp)
-lw $ra, 4($sp)
-addi $sp, $sp, 8
-mul $v0, $v0, $a0
-jr $ra
-```
-
-</td></tr>
-</table>
-
-在 IR 中，递归返回后仍然可以直接引用参数 `v1`。在汇编中，下一次调用会改写 `$a0` 和 `$ra`，所以函数先把原始参数和返回地址保存到栈上，等 `jal fact` 返回后再恢复。
-
-## 跑一遍阶乘
-
-以下命令从仓库根目录执行。两个工具可以分别构建，运行 IR 只需 GNU Make 和支持 C++17 的 G++。MIPS 模拟器还需要 GNU MIPS 汇编器和链接器。
-
-<details>
-<summary>Debian / Ubuntu 安装依赖</summary>
-
-```sh
-sudo apt install build-essential
-sudo apt install binutils-mips-linux-gnu
-```
-
-第二条命令提供 `mips-linux-gnu-as` 和 `mips-linux-gnu-ld`。模拟器按这两个名称在 `PATH` 中查找工具。
-
-</details>
-
-### 1. 执行 IR，观察指令数
+在仓库根目录执行以下命令。只需 GNU Make 和支持 C++17 的 G++。
 
 ```sh
 make -C cxx-irsim
 printf '5\n' | ./cxx-irsim/build/irsim cxx-irsim/test/fact.ir
 ```
 
+[阶乘样例](cxx-irsim/test/fact.ir) 从 `main` 开始执行，读入 `5`，递归计算 `5!`，最后打印结果。
+
 ```text
 120
 return 0, execute 44 instructions
 ```
 
-`120` 是 `WRITE` 写到标准输出的结果。第二行是模拟器写到标准错误的执行统计，其中 `0` 是 IR 程序的返回值，`44` 是本次执行的 IR 指令数。
+| 看到的内容 | 来自哪里 | 含义 |
+| --- | --- | --- |
+| `120` | 标准输出 | IR 中 `WRITE` 打印的值 |
+| `return 0` | 标准错误 | IR 中 `main` 的返回值 |
+| `execute 44 instructions` | 标准错误 | 本次运行的动态指令计数，循环和递归会重复计数 |
 
-### 2. 执行 MIPS 汇编，核对结果
+## 检查自己生成的中间代码
+
+假设你的编译器已生成 `test.ir`，测试输入和预期输出分别保存在 `test.in` 和 `test.out`。
 
 ```sh
-make -C mips-sim
-printf '5\n' | ./mips-sim/build/mips-sim mips-sim/test/fact.S
+./cxx-irsim/build/irsim test.ir < test.in > actual.out 2> irsim.log
+cat irsim.log
+diff -u test.out actual.out
 ```
+
+先看 `irsim.log` 中有没有被跳过的指令，再核对 `WRITE` 的输出。程序中每执行一次 `READ`，就会从标准输入读取一个整数。没有 `READ` 的程序可以省略输入重定向。
+
+## 一个容易漏掉的翻译错误
+
+假设源程序调用 `sub(a, 3)`，其中 `sub(x, y)` 返回 `x - y`。下面是对应的教学 IR，可以保存为 `sub.ir` 直接运行。
 
 ```text
-Enter an integer:120
+FUNCTION sub :
+PARAM x
+PARAM y
+t1 := x - y
+RETURN t1
+
+FUNCTION main :
+READ v1
+ARG #3
+ARG v1
+t2 := CALL sub
+WRITE t2
+RETURN #0
 ```
-
-`mips-sim` 先用 GNU 工具链生成小端 ELF，再由内置模拟器从 `main` 开始执行。提示文字由汇编程序打印。输入通过管道传入，因此终端中提示文字后面直接显示结果。
-
-## 继续探索
-
-| 想观察的行为 | 示例 | 输入 | 程序输出 |
-| --- | --- | --- | --- |
-| 分支与符号判断 | [sgn.ir](cxx-irsim/test/sgn.ir) | `-7` | `-1` |
-| 取地址、解引用与内存写入 | [add.ir](cxx-irsim/test/add.ir) | 无 | `3` |
-| 参数传递与函数返回 | [call.ir](cxx-irsim/test/call.ir) | 无 | `100` |
-| 迭代生成斐波那契数列 | [fib.S](mips-sim/test/fib.S) | `6` | 依次打印 `1 1 2 3 5 8` |
-
-也可以运行 `make -C cxx-irsim run` 或 `make -C mips-sim run`。前者启动符号判断示例，后者启动斐波那契示例，均从标准输入读取整数。
-
-## 用自己的程序测试
-
-**IR** · 入口为 `FUNCTION main :`。[命令行程序](cxx-irsim/main.cc) 将执行上限设为 1 亿条指令，内存上限设为 128 MiB。做自动化对比时，分别保存程序输出和诊断信息。
 
 ```sh
-./cxx-irsim/build/irsim cxx-irsim/test/add.ir >result.txt 2>trace.txt
+printf '10\n' | ./cxx-irsim/build/irsim sub.ir
 ```
 
-请同时检查 `trace.txt`。例如 [ret.ir](cxx-irsim/test/ret.ir) 返回 `12`，模拟器进程的退出码仍为 `0`。部分错误也只在标准错误中报告。
+为什么先写 `ARG #3`？解释器把实参依次压栈，`PARAM` 从栈顶取值。因此调用处按形参的逆序发出 `ARG`，函数入口按声明顺序接收。
 
-**MIPS** · 传入包含 `main` 的汇编源文件。示例使用[模拟器实现的系统调用](mips-sim/src/instr.h)，例如 `$v0 = 1` 打印整数、`4` 打印字符串、`5` 读取整数。这里使用教学环境的调用约定，与 Linux O32 的系统调用号不同。
+| 调用处的顺序 | 形参取值 | 输出 |
+| --- | --- | ---: |
+| `ARG #3` → `ARG v1` | `x = 10`，`y = 3` | `7` |
+| `ARG v1` → `ARG #3` | `x = 3`，`y = 10` | `-7` |
 
-汇编和链接会在源文件旁生成同名的 `.o` 和 `.elf` 文件，例如 `fact.S.o` 和 `fact.S.elf`。请使用可写目录和不含空格的简单路径。
+用加法测试时，这两种写法都会得到 `13`。调试函数调用的翻译时，减法更容易暴露参数顺序问题。
 
-**Python GUI** · [py-irsim/](py-irsim/) 保留了依赖 Python 2.7 和 PyQt4 的图形界面。两个 C++ 命令行工具可独立使用。原始字节码的还原过程见 [py-irsim/README.md](py-irsim/README.md)。
+## 指令速查
+
+每行写一条指令。整数常量带 `#`，变量和临时变量直接写名字。以下示例沿用仓库里的教学 IR 格式。
+
+| 用途 | 写法 | 完整样例 |
+| --- | --- | --- |
+| 赋值与四则运算 | `v1 := #0` · `t1 := v1 + #1` | [div.ir](cxx-irsim/test/div.ir) |
+| 标签与跳转 | `LABEL label1 :` · `GOTO label1` | [sgn.ir](cxx-irsim/test/sgn.ir) |
+| 条件分支 | `IF v1 > #0 GOTO label1` | [sgn-next.ir](cxx-irsim/test/sgn-next.ir) |
+| 函数定义与返回 | `FUNCTION f :` · `PARAM v1` · `RETURN v1` | [call.ir](cxx-irsim/test/call.ir) |
+| 传参与调用 | `ARG t1` · `t2 := CALL fact` | [fact.ir](cxx-irsim/test/fact.ir) |
+| 空间分配与取址 | `DEC v1 8` · `t1 := &v1` | [array.ir](cxx-irsim/test/array.ir) |
+| 间接读写 | `t2 := *t1` · `*t1 := #1` | [add.ir](cxx-irsim/test/add.ir) |
+| 整数输入输出 | `READ t1` · `WRITE t1` | [sgn.ir](cxx-irsim/test/sgn.ir) |
+
+## 输出不符合预期时
+
+- **出现 `[IGNORED] syntax error at line ...`**。解释器跳过了这一行。先检查报错行的操作数、空格和冒号，再分析后面的执行结果。
+- **数组第一个元素正确，后面的值不对**。`DEC` 的大小和地址偏移都按字节计算。可对照 [add.ir](cxx-irsim/test/add.ir)，两个整数分配 8 字节，第二个元素的地址是首地址加 `#4`。
+- **负数除法与 C 程序的结果不同**。当前解释器对 `-3 / 2` 给出 `-2`。可运行 [div.ir](cxx-irsim/test/div.ir) 检查不同符号组合。
+- **出现 `run out of instructions`**。命令行版本的计数上限是 1 亿。检查循环条件、回跳标签以及递归的终止分支。
+- **退出码为零，结果仍然错误**。解释器的进程退出码和 IR 中的 `RETURN` 分开处理。部分错误只写入标准错误，默认构建还会忽略某些访存和除法异常。
+
+实现细节见[命令行入口](cxx-irsim/main.cc)和[指令解析与执行](cxx-irsim/irsim.cc)。
+
+## 仓库中的其他工具
+
+- [py-irsim/](py-irsim/) 保存了 Python 2.7 与 PyQt4 版本的图形界面，来源见[目录说明](py-irsim/README.md)。
+- [mips-sim/](mips-sim/) 用于后续目标代码生成阶段，输入为 MIPS 汇编。需要 GNU MIPS 工具链，可用 `make -C mips-sim run` 运行斐波那契示例。
